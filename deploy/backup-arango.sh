@@ -49,7 +49,11 @@ EOF
 
 STAGE="counts"
 mkdir -p "$OUT"
-python3 - "$DB_INI" "$OUT/live-counts.json" <<'EOF'
+# Counted before AND after the dump (live-counts.json, live-counts-after.json): a database
+# written during the dump (the camera, always) restores to a count inside that window, not
+# equal to either end. The restore test checks the window (2026-12-01: the camera's first
+# restore test failed on 8 entries written between count and dump).
+count_to() { python3 - "$DB_INI" "$1" <<'EOF'
 import base64, configparser, json, sys, urllib.request
 c = configparser.ConfigParser(); c.read(sys.argv[1]); d = c["database"]
 auth = "Basic " + base64.b64encode(f"{d['admin_user']}:{d['admin_passwd']}".encode()).decode()
@@ -62,6 +66,8 @@ for db in q("/_api/database")["result"]:
                   for col in q(f"/_db/{db}/_api/collection?excludeSystem=true")["result"]}
 json.dump(counts, open(sys.argv[2], "w"), indent=1, sort_keys=True)
 EOF
+}
+count_to "$OUT/live-counts.json"
 
 STAGE="dump"
 docker cp "$CONF" "$CONTAINER:/tmp/backup-arango.conf"
@@ -71,6 +77,9 @@ docker exec "$CONTAINER" sh -c "rm -rf /tmp/backup-dump && arangodump --configur
 docker cp "$CONTAINER:/tmp/backup-dump/." "$OUT/dump/"
 docker cp "$CONTAINER:/tmp/backup-dump.log" "$OUT/arangodump.log"
 docker exec "$CONTAINER" rm -rf /tmp/backup-dump /tmp/backup-dump.log
+
+STAGE="counts-after"
+count_to "$OUT/live-counts-after.json"
 
 STAGE="manifest"
 ( cd "$OUT" && find dump -type f -print0 | sort -z | xargs -0 sha256sum > MANIFEST.sha256 )

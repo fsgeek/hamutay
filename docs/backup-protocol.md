@@ -22,7 +22,9 @@ host" could not be verified.
 `deploy/backup-arango.sh`, run by the user timer `hamutay-backup-arango.timer` at 10:15 UTC (±10 min,
 `Persistent=true`). Units are in `deploy/`, installed in `~/.config/systemd/user/`, and linger is on.
 
-1. Live document counts, per database and collection, go to `live-counts.json`.
+1. Live document counts, per database and collection, go to `live-counts.json`, and again after the
+   dump to `live-counts-after.json` (since 2026-12-01). A database written during the dump, like the
+   camera's, restores to a count inside that window, not equal to either end.
 2. `arangodump --all-databases --compress-output` runs inside the server's own container, so the
    dumper is the server's version. Credentials go in a temporary mode-600 config file, and are never
    put on a command line or printed.
@@ -45,7 +47,11 @@ no mismatches. The test database was then dropped.
 2. `docker cp` it into an ArangoDB 3.12 container.
 3. Run `arangorestore --server.database <name> --create-database true --input-directory <dump/<db>>`
    with a config file holding the credentials.
-4. Compare the restored counts against that run's `live-counts.json`.
+4. Compare the restored counts against that run's window: each must lie between `live-counts.json`
+   and `live-counts-after.json` (a run without the after-file: at or above the before-count, since
+   both stores are append-only). The restore test does this monthly and logs the numbers of any
+   collection outside its window. Exact equality failed the camera's first test on 2026-12-01: 8
+   entries written between count and dump, a mismatch with no fault behind it.
 
 ## The swap to enterprise 3.12.9.4 (2026-10-03, 20:52Z)
 
