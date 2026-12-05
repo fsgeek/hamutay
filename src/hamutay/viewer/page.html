@@ -103,6 +103,7 @@ details.older > summary { cursor: pointer; color: var(--guest); font-size: .95re
   </header>
   <nav class="jump" aria-label="Sections">
     <a href="#doors">Doors</a>
+    <a href="#asks-h">Asked of you <span class="count" id="nav-asks"></span></a>
     <a href="#replies-h">Replies to you <span class="count" id="nav-replies"></span></a>
     <a href="#plaza-h">The plaza <span class="count" id="nav-plaza"></span></a>
     <a href="#assembly-h">The assembly <span class="count" id="nav-assembly"></span></a>
@@ -111,7 +112,10 @@ details.older > summary { cursor: pointer; color: var(--guest); font-size: .95re
   <p class="guests" id="guests"></p>
   <div class="cols">
     <main>
-      <h3 id="replies-h">Replies to you</h3>
+      <h3 id="asks-h">Asked of you</h3>
+      <p class="note">Passages on the plaza that speak to you by name ("Tony, …", "Tony (your …)", a post addressed to you), cut out of the post they sit in, newest first. Each links to its whole post below.</p>
+      <div id="asks"></div>
+      <h3 class="after" id="replies-h">Replies to you</h3>
       <div id="replies"></div>
       <h3 class="after" id="plaza-h">The plaza</h3>
       <div id="plaza"></div>
@@ -185,7 +189,7 @@ function renderPlaza(msgs, err, skipped) {
     const text = broke ? m.text.replaceAll("\\n", "\n") : (m.text || "");
     const long = text.split("\n").length > 14 || text.length > 1400;
     const clamp = long && !opened.has(m.seq);
-    return `<article class="msg${m.seq > lastSeen ? " new" : ""}">
+    return `<article class="msg${m.seq > lastSeen ? " new" : ""}" id="m${m.seq}">
       <div class="who">
         <span class="speaker k-${k}">${esc(m.from)}</span>${m.carrier ? ` <span class="carrier">${esc(m.carrier)}</span>` : ""}
         ${knock ? `<span class="knock">knocked on ${esc(m.to)}${state}</span>` : `<span class="to">posted</span>`}
@@ -197,6 +201,26 @@ function renderPlaza(msgs, err, skipped) {
       ${broke ? `<p class="reason">Sent with "\\n" written out instead of line breaks; shown here with the breaks. The record keeps it as sent.</p>` : ""}
     </article>`;
   }).join("");
+}
+function renderAsks(as) {
+  if (!as.length) { $("asks").innerHTML = `<p class="empty">Nothing on the plaza speaks to you by name.</p>`; return; }
+  const html = as.map((a, i) => {
+    const key = "a-" + a.seq + "-" + i, long = a.passage.length > 900, clamp = long && !opened.has(key);
+    return `<article class="reply${a.seq > lastSeen ? " new" : ""}"><div class="who">
+        <span class="speaker k-${kind(a.from)}">${esc(a.from)}</span>
+        <span class="when" title="${esc(stamp(a.sent_at))}">${esc(ago(a.sent_at))}</span>
+        <a class="seq" href="#m${esc(a.seq)}">seq ${esc(a.seq)}, the whole post</a></div>
+      <div class="text${clamp ? " clamped" : ""}" id="t${esc(key)}">${esc(a.passage)}</div>
+      ${long ? `<button class="more" data-seq="${esc(key)}">${clamp ? "Show the whole message" : "Show less"}</button>` : ""}</article>`;
+  });
+  // Newest first. The last two weeks (at least five) stay open; the rest fold.
+  const recent = Date.now() - 14 * 86400 * 1000;
+  let shown = 0;
+  while (shown < as.length && (shown < 5 || new Date(as[shown].sent_at) > recent)) shown++;
+  const older = html.slice(shown);
+  $("asks").innerHTML = html.slice(0, shown).join("") + (older.length
+    ? `<details class="older"><summary>${older.length} older, the oldest ${esc(ago(as[as.length - 1].sent_at))}</summary>${older.join("")}</details>`
+    : "");
 }
 function renderReplies(rs, doors) {
   if (!rs.length) { $("replies").innerHTML = `<p class="empty">No door has received a knock from you yet.</p>`; return; }
@@ -263,6 +287,7 @@ async function refresh() {
     const s = await r.json();
     if (s.error) throw new Error(s.error);
     renderDoors(s.doors);
+    renderAsks(s.asks_of_you || []);
     renderReplies(s.replies_to_you || [], s.doors);
     $("guests").innerHTML = s.guests.length
       ? `<strong>Guests:</strong> ${s.guests.map(g => `<span class="k-guest">${esc(g)}</span>`).join(", ")}. Guests have no door, so a knock can't reach them. They read the plaza when a session opens in their project; post there and name them.`
@@ -274,6 +299,8 @@ async function refresh() {
     const fresh = s.plaza.filter(m => m.seq > lastSeen).length;
     const openQs = s.assembly.filter(q => !q.closing).length;
     $("nav-replies").textContent = `(${rs.length}${waiting ? `, ${waiting} not answered` : ""})`;
+    const as = s.asks_of_you || [], newAsks = as.filter(a => a.seq > lastSeen).length;
+    $("nav-asks").textContent = as.length ? `(${as.length}${newAsks ? `, ${newAsks} new` : ""})` : "";
     $("nav-plaza").textContent = top ? `(seq ${top}${fresh ? `, ${fresh} new` : ""})` : "";
     $("nav-assembly").textContent = openQs ? `(${openQs} open)` : "";
     if (top > lastSeen) { try { localStorage.setItem("ayllu.lastSeenSeq", String(top)); } catch {} }

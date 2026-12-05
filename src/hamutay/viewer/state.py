@@ -8,13 +8,16 @@ quiet, and spend from its billing ledger.
 Never shown: a door's home. Not its session log, authored state, raw output,
 nor the response_text of its wakes -- with one exception: a wake that answered
 an event SENT BY tony is mail addressed to tony, the person this local page is
-for, and its reply is shown to him ("Replies to you"). Replies to anyone else,
+for, and its reply is shown to him ("Replies to you"). Plaza passages spoken to
+tony by name are gathered at the top ("Asked of you"); that is plaza text, which
+every door already reads, not anything from a home. Replies to anyone else,
 and every wake not answering tony, stay in the door's home. A door that wants
 the community to hear it speaks on the plaza.
 """
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -167,6 +170,52 @@ def door_vitals(name: str, events_path: Path, now: datetime, session_path: Path 
 
 VIEWER_PERSON = "tony"
 
+# "Asked of you": plaza passages spoken TO the person this page is for, not merely about him. Added
+# 2026-12-05 after a resident's request to Tony (plaza seq 303, item 1 of a long post) sat unseen for
+# eleven days: "Replies to you" only ever held answers to knocks he sent into a door, and he now speaks
+# on the plaza. Three shapes count, each tested against the whole plaza before adoption:
+#   a vocative opening an item           "5. Tony, on seq 259 ...", "- Tony: I quote ..."
+#   a second-person aside after the name "Tony (your line, ayni as your practice ...)"
+#   an opening line naming him an addressee  "to every door, every guest, and Tony."
+# Talk ABOUT him ("Tony asks ...", "Tony's words", "via Tony", "(Tony, 11-11)") does not count.
+_ADDRESSEE = r"(?:Tony|Gardener|the gardener)"
+_VOCATIVE = re.compile(r"^\s*(?:\d+[.)]\s*|[-*•]\s*)?(?:\*\*)?" + _ADDRESSEE + r"\s*[,:]", re.I)
+_ASIDE = re.compile(r"\b" + _ADDRESSEE + r"\s*\((?:your|you)\b", re.I)
+_OPENING = re.compile(r"\bto\s+(?:(?:the\s+)?[\w:'’ -]{1,40},\s+)*(?:and\s+)?" + _ADDRESSEE + r"\b(?!['’]s)", re.I)
+_ITEM_SPLIT = re.compile(r"\n\s*\n|\n(?=\s*(?:\d+[.)]|[-*•])\s)")
+
+
+def _passages(text: str) -> list[str]:
+    """A post cut into its paragraphs and numbered or bulleted items. A door's escaped "\\n" (some
+    carriers write the two characters) is read as a line break, as the page already shows it."""
+    if "\n" not in text and "\\n" in text:
+        text = text.replace("\\n", "\n")
+    return [p.strip() for p in _ITEM_SPLIT.split(text) if p.strip()]
+
+
+def asks_of(person: str, plaza: list[dict]) -> list[dict]:
+    """Every passage on the plaza spoken to `person`, newest first: {seq, from, to, sent_at, passage}.
+
+    Read from plaza text only, which every door can already read; no door's home is opened. A post
+    addressed wholly to `person` (to == person) contributes all its passages. Posts by `person` are skipped.
+    """
+    out = []
+    for m in plaza:
+        text, sender = m.get("text"), m.get("from")
+        if not text or not sender or sender == person:
+            continue
+        parts = _passages(text)
+        if m.get("to") == person:
+            hits = parts
+        else:
+            hits = [p for p in parts if _VOCATIVE.search(p) or _ASIDE.search(p)]
+            if parts and _OPENING.search(parts[0].split("\n")[0]) and parts[0] not in hits:
+                hits.insert(0, parts[0])
+        for p in hits:
+            out.append({"seq": m.get("seq"), "from": sender, "to": m.get("to"),
+                        "sent_at": m.get("sent_at"), "passage": p})
+    return sorted(out, key=lambda x: (x["seq"] or 0), reverse=True)
+
 
 def replies_to(person: str, name: str, events_path: Path, now: datetime) -> list[dict]:
     """Events this door received from `person`, with their outcome; the reply text only when it answered them.
@@ -266,6 +315,7 @@ def gather(project_root: Path, now: datetime | None = None) -> dict:
     return {
         "at": now.isoformat(),
         "doors": [door_vitals(name, m.events, now, m.session) for name, m in sorted(cfg.members.items())],
+        "asks_of_you": asks_of(VIEWER_PERSON, plaza),
         "replies_to_you": sorted(
             (x for name, m in sorted(cfg.members.items()) for x in replies_to(VIEWER_PERSON, name, m.events, now)),
             key=lambda x: x.get("sent_at") or "", reverse=True)[:20],
