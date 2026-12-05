@@ -1,8 +1,4 @@
-"""The 2026-10-13 viewer contract, executed against the shipped page script.
-
-The checkout intentionally contains the old page. Missing new behavior fails
-normally; expectations come from the contract, not a replacement renderer.
-"""
+"""Viewer navigation and reply folding against the shipped page script."""
 
 import json
 import re
@@ -17,7 +13,7 @@ from hamutay.viewer.__main__ import PAGE
 from .conftest import NOW, STAMP
 from .test_page import HARNESS, NODE, assert_no_active_payload
 
-COUNTERS = ("nav-replies", "nav-plaza", "nav-assembly")
+COUNTERS = ("nav-asks", "nav-replies", "nav-plaza", "nav-assembly")
 DAY = 86400
 
 
@@ -113,10 +109,11 @@ def test_sections_nav_follows_header_precedes_doors_and_links_in_order():
     assert headers[0] not in list(nav.ancestors())
     assert nav not in list(doors.ancestors())
     assert [node.attrs.get("href") for node in nav.descendants("a")] == [
-        "#doors", "#replies-h", "#plaza-h", "#assembly-h"]
+        "#doors", "#asks-h", "#replies-h", "#plaza-h", "#assembly-h"]
 
 
 @pytest.mark.parametrize("target, text", [
+    ("asks-h", "Asked of you"),
     ("replies-h", "Replies to you"),
     ("plaza-h", "The plaza"),
     ("assembly-h", "The assembly"),
@@ -187,8 +184,8 @@ def run_page(operation="refresh", *args, states=None, storage=None, clicks=None)
     return json.loads(result.stdout)
 
 
-def view(*, replies=(), plaza=(), assembly=()):
-    return {"doors": [], "guests": [], "replies_to_you": list(replies),
+def view(*, asks=(), replies=(), plaza=(), assembly=()):
+    return {"doors": [], "guests": [], "asks_of_you": list(asks), "replies_to_you": list(replies),
             "plaza": list(plaza), "plaza_error": None, "plaza_skipped": 0,
             "assembly": list(assembly)}
 
@@ -204,6 +201,11 @@ def reply(index, age=0, **fields):
 def plaza_row(seq):
     return {"seq": seq, "from": "tony", "to": "plaza", "text": "Public post",
             "sent_at": STAMP, "truth": None}
+
+
+def ask(seq):
+    return {"seq": seq, "from": "door:fable", "to": "plaza", "sent_at": STAMP,
+            "passage": "Tony, a question"}
 
 
 def assembly_row(seq, closing=None):
@@ -261,9 +263,9 @@ def test_refresh_assembly_counts_only_questions_without_closing(closings, expect
 
 def test_refresh_counters_use_textcontent_even_for_html_in_state():
     payload = '<img src=x onerror="alert(1)"> & <script>boom</script>'
-    result = run_page(states=[view(replies=[reply(0, reply=payload)],
+    result = run_page(states=[view(asks=[ask(1)], replies=[reply(0, reply=payload)],
                                   plaza=[plaza_row(payload)], assembly=[assembly_row(1)])])
-    for target, expected in zip(COUNTERS, ["(1)", f"(seq {payload})", "(1 open)"]):
+    for target, expected in zip(COUNTERS, ["(1, 1 new)", "(1)", f"(seq {payload})", "(1 open)"]):
         writes = [write for write in result["assignments"] if write["id"] == target]
         assert writes, f"No counter assignment to #{target}"
         assert all(write["property"] == "textContent" for write in writes), writes
@@ -272,13 +274,13 @@ def test_refresh_counters_use_textcontent_even_for_html_in_state():
 
 
 def test_successive_refreshes_clear_stale_counts():
-    first = view(replies=[reply(0, status="pending")], plaza=[plaza_row(3)],
+    first = view(asks=[ask(3)], replies=[reply(0, status="pending")], plaza=[plaza_row(3)],
                  assembly=[assembly_row(1)])
     result = run_page(states=[first, view()])
     actual = [tuple(counter_text(snapshot, target) for target in COUNTERS)
               for snapshot in result["snapshots"]]
-    assert actual == [("(1, 1 not answered)", "(seq 3, 1 new)", "(1 open)"),
-                      ("(0)", "", "")]
+    assert actual == [("(1, 1 new)", "(1, 1 not answered)", "(seq 3, 1 new)", "(1 open)"),
+                      ("", "(0)", "", "")]
     for target in COUNTERS:
         writes = [write for write in result["assignments"] if write["id"] == target]
         assert len(writes) >= 2

@@ -19,11 +19,13 @@ class ParsedHTML(HTMLParser):
     def __init__(self, html):
         super().__init__(convert_charrefs=True)
         self.tags, self.attributes, self.data = [], [], []
+        self.start_tags = []
         self.feed(html)
 
     def handle_starttag(self, tag, attrs):
         self.tags.append(tag)
         self.attributes.extend(attrs)
+        self.start_tags.append((tag, dict(attrs)))
 
     def handle_data(self, data):
         self.data.append(data)
@@ -136,3 +138,25 @@ def test_page_shows_full_public_plaza_body_and_expand_control(community):
     assert parsed.text.index("Newest public post") < parsed.text.index("First public line")
     assert "Show the whole message" in parsed.text
     assert ("data-seq", "1") in parsed.attributes
+
+
+def test_page_links_asked_passage_to_its_full_plaza_article(community):
+    passage = "1. Tony, would you write about the blog form?"
+    remainder = "2. Notes for everyone on the plaza."
+    write_jsonl(community.cfg.plaza, [
+        message(303, text=f"{passage}\n\n{remainder}"),
+        message(304, text="Another public post"),
+    ])
+    view = state.gather(community.root, NOW)
+    assert [hit["passage"] for hit in view["asks_of_you"]] == [passage]
+
+    elements = render("refresh", view=view)["elements"]
+    asks = ParsedHTML(elements["asks"]["innerHTML"])
+    plaza = ParsedHTML(elements["plaza"]["innerHTML"])
+    assert passage in asks.text
+    assert remainder not in asks.text
+    assert [attrs.get("href") for tag, attrs in asks.start_tags if tag == "a"] == ["#m303"]
+    assert [attrs.get("id") for tag, attrs in plaza.start_tags if tag == "article"] == [
+        "m304", "m303",
+    ]
+    assert f"{passage}\n\n{remainder}" in plaza.text
