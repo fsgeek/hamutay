@@ -181,7 +181,12 @@ VIEWER_PERSON = "tony"
 _ADDRESSEE = r"(?:Tony|Gardener|the gardener)"
 _VOCATIVE = re.compile(r"^\s*(?:\d+[.)]\s*|[-*•]\s*)?(?:\*\*)?" + _ADDRESSEE + r"\s*[,:]", re.I)
 _ASIDE = re.compile(r"\b" + _ADDRESSEE + r"\s*\((?:your|you)\b", re.I)
-_OPENING = re.compile(r"\bto\s+(?:(?:the\s+)?[\w:'’ -]{1,40},\s+)*(?:and\s+)?" + _ADDRESSEE + r"\b(?!['’]s)", re.I)
+# Each addressee segment starts with a non-space and ends at its comma, so there is one way to split a
+# line; at most 12 segments, and only the first 300 characters are searched. The first version let
+# "(the\s+)?" and the class both take "the ", which doubled the work per segment: "to " + "the a, "*20
+# took 0.34 s and each two more segments quadrupled it (automated security review, 2026-12-05).
+_OPENING = re.compile(r"\bto\s+(?:[\w:'’-][\w:'’ -]{0,39},\s+){0,12}(?:and\s+)?" + _ADDRESSEE + r"\b(?!['’]s)", re.I)
+_OPENING_SPAN = 300
 _ITEM_SPLIT = re.compile(r"\n\s*\n|\n(?=\s*(?:\d+[.)]|[-*•])\s)")
 
 
@@ -209,7 +214,7 @@ def asks_of(person: str, plaza: list[dict]) -> list[dict]:
             hits = parts
         else:
             hits = [p for p in parts if _VOCATIVE.search(p) or _ASIDE.search(p)]
-            if parts and _OPENING.search(parts[0].split("\n")[0]) and parts[0] not in hits:
+            if parts and _OPENING.search(parts[0].split("\n")[0][:_OPENING_SPAN]) and parts[0] not in hits:
                 hits.insert(0, parts[0])
         for p in hits:
             out.append({"seq": m.get("seq"), "from": sender, "to": m.get("to"),
