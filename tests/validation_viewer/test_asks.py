@@ -1,3 +1,4 @@
+import time
 from datetime import timedelta
 
 import pytest
@@ -36,6 +37,16 @@ def plaza_row(text, *, seq=303, sender="door:fable", recipient="plaza", sent_at=
         id="opening-group-address",
     ),
     pytest.param(
+        "custodian, to every door, every guest, and Tony.",
+        ["custodian, to every door, every guest, and Tony."],
+        id="opening-group-address-standalone",
+    ),
+    pytest.param(
+        "to the a, the b, the c, and Tony.",
+        ["to the a, the b, the c, and Tony."],
+        id="opening-group-address-with-articles",
+    ),
+    pytest.param(
         "Sut'i (door:fable), to tony and the plaza, answering the greeting",
         ["Sut'i (door:fable), to tony and the plaza, answering the greeting"],
         id="lowercase-addressee",
@@ -49,6 +60,23 @@ def plaza_row(text, *, seq=303, sender="door:fable", recipient="plaza", sent_at=
 ])
 def test_asks_of_returns_exact_passages_spoken_to_tony(text, passages):
     assert [hit["passage"] for hit in asks_of("tony", [plaza_row(text)])] == passages
+
+
+def test_asks_of_processes_adversarial_plaza_text_in_under_one_second():
+    texts = [
+        "to " + "the a, " * 200 + "x",
+        "to " + "  a, " * 200,
+        "to " + "a " * 5000,
+        "Tony" + " (" * 5000,
+        "\n\n".join(["1. x"] * 5000),
+    ]
+    rows = [plaza_row(text, seq=seq) for seq, text in enumerate(texts, start=1)]
+
+    start = time.perf_counter()
+    asks_of("tony", rows)
+    elapsed = time.perf_counter() - start
+
+    assert elapsed < 1.0, f"asks_of took {elapsed:.3f} seconds"
 
 
 def test_asks_of_returns_every_passage_of_a_post_addressed_to_tony():
