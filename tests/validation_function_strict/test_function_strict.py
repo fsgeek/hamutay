@@ -348,25 +348,28 @@ def test_02_payload_without_functions_is_unchanged(empty_tools, strict, monkeypa
 
 # Filled from captured outgoing JSON on the pre-feature backend, never source.
 # Freeze the entire payload sequence, including schema keys unrelated to strict.
+# b786dc8 renamed max_tokens to max_completion_tokens on the wire for provider 'openai'.
+# On 2026-12-10, llama.cpp (the qwen door's server, also provider 'openai')
+# was checked and honours max_completion_tokens.
 UNSET_PAYLOAD_SHA256 = {
-    ('single', None): 'a33977214e1176475c14ad739c8f152347aaec9ff27d38cf86c930e9c0d941a0',
-    ('single', False): '256c176cbe7aef1c3fb2d2962c1bc9bf41d7aefbb6701b84f5d31184f33fb473',
-    ('single', True): '9576ebd8c004c34ceec370eafb9af6b44855eed9ecacf8ff76cab5ea529a44e8',
-    ('multi', None): '05701fd81960fd06c406e446ef5bf2d870e9ec6240fae4191b0d2aa6a0f743f5',
-    ('multi', False): '1d898ca81ec0129acc05129fad1f8bafe4e1de486ffeb990fefb67569ce747cc',
-    ('multi', True): '7345048931d71b0a1177709b0570857d8c8e9776460db8a48556bdecbd612d3a',
-    ('terminal_surface', None): 'a090ccde46c301b2dfd1c47b51564553946a61226867bfccc90827858e1e4b95',
-    ('terminal_surface', False): 'bed2ceadb59c41f2c414782c29c7a5c9b0ab5991563a4ad5818261083f0427e4',
-    ('terminal_surface', True): 'ee30bcbbb9ec670b5ebef98be812d2be83f3da140011ad6a43374d92fda81db8',
-    ('natural', None): 'a9872850b0e7ee6e2ddc1aa00a4d7a68a6d7ec686d2894109bb0a8cb7d281d05',
-    ('natural', False): 'cd37879ac686422697e76d6aacb5b807f59bbb93a564407abf6b5081c9cc7306',
-    ('natural', True): 'cea8598caefa396e26cd69f83ce83b864d8fb9cbaef0b597c21fd7d94120be05',
-    ('withdrawn', None): '557a054a7286a82fb9b82fbf6264b14231364413dea631ca72b6f88d911dfb93',
-    ('withdrawn', False): 'df91953847cf586d75fb8d6fa3e0b11ba0af4af470591a9bceefccac090b82e9',
-    ('withdrawn', True): 'fca05f97088bcb6a760f71c85d5630e3dc65877a15f5108f30782e9c051f7848',
-    ('context_retry', None): 'f48b0dd99553eef632894ea4a4fd47fe63211668d325a1cb4de433c8a7c55f1d',
-    ('context_retry', False): '5fe65dcc4063c7620a7e030656ac93bee4caec2ab82ca5f6565de02deb510f7d',
-    ('context_retry', True): 'aaa5364cb8a07ce026895c118f555229668220e92b8db68bb22508ad2002016f',
+    ('single', None): '5162ec2b59f3284e9460852fe9bcb5f68f667497680e64b038bb51b55b473aee',
+    ('single', False): '60664b59547f5f24cc89e35fa55160807c31fb5ec9c3cc9ab70f3986ea1702fa',
+    ('single', True): '2893da00c34bc4a2cf39111fba468e54dfd0a397d65fcc57f14331b04ef4a370',
+    ('multi', None): '9a3a56f1123139690024fb23b3de61d617c74d0de807734a868505842a31eba7',
+    ('multi', False): '294e4e23e5fd65ec8f96e1f4f14bcb13e5a29e99da33b12814c77a2227ac61df',
+    ('multi', True): '12680fc7a576297c0142f02629ebefa32d8922ea115edeb9a3e3f70f54e2a144',
+    ('terminal_surface', None): 'd06b7b4ae7f7be54e2000943d9a808c409b06c5f1f564c4d207845d31ab91af5',
+    ('terminal_surface', False): '7645ce35be22f8ab779455df0da9248ec5774cb756d7ff134b3d14d8ea46d828',
+    ('terminal_surface', True): '35ed46bc80430a717dd544bdd5686ce31928a32032771a1ede3b474eb79454c7',
+    ('natural', None): 'ee117f78a712f253e58b1b89d7cafd6b2302beda9a996008aeac15775e9e1b08',
+    ('natural', False): '81a249a0b26937d0c895ad0b2eb86158ceb9bfc63ad39d4ad35dd382d861a618',
+    ('natural', True): '42692785efc18f01d71ab7f5be1b552c5e08715b7051a23b1827064ca240850b',
+    ('withdrawn', None): '21cf043eb3d6a9156beb2dabc3b6da36fb38faf7a54188d33333f8c969a7972a',
+    ('withdrawn', False): 'cac8accfb218aa6c45c12da3eaa62cdcbcbda8c9778e49cd9b497448ff12381f',
+    ('withdrawn', True): 'd1715f13330443d10a36d7f06984b4636ea0699afc1d54943d19f887f61b88aa',
+    ('context_retry', None): 'c00a027021a068e5b2558663cda0404153ba6bab9cdbea059ba0c34dc3911dc8',
+    ('context_retry', False): '7dcf7285961374ce648980356e94e8b244276a9655969515d83378d73dbbaa04',
+    ('context_retry', True): '434245dcf72b344c5c9abc66faa9c906329121f713614df1c5ec5a6dd2fb85be',
 }
 
 
