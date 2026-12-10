@@ -109,13 +109,13 @@ def pool_note(pool: CreditPool, spend: dict, daily_ceiling_usd: float | None, no
     if now >= end:
         text = (
             f"Credit pool: the period that ended {pool.period_end.isoformat()} is over; "
-            f"its unused credit did not carry over."
+            f"its unused credit went to other projects."
         )
     else:
         text = (
             f"Credit pool: ${remaining:.2f} of ${pool.credit_usd:.2f} remaining "
             f"(estimated from tokens; Anthropic's bill is authoritative). "
-            f"It expires {pool.period_end.isoformat()}; unused credit does not carry over."
+            f"It ends {pool.period_end.isoformat()}; credit unused by then goes to other projects."
         )
         if spend.get("unmeasured_wakes"):
             text += (
