@@ -42,12 +42,12 @@ CONFIG = {
 }
 ACTIVE = (
     "Credit pool: $187.50 of $200.00 remaining (estimated from tokens; "
-    "Anthropic's bill is authoritative). It expires 2026-10-31; "
-    "unused credit does not carry over."
+    "Anthropic's bill is authoritative). It ends 2026-10-31; "
+    "credit unused by then goes to other projects."
 )
 EXPIRED = (
     "Credit pool: the period that ended 2026-10-31 is over; "
-    "its unused credit did not carry over."
+    "its unused credit went to other projects."
 )
 
 
@@ -255,8 +255,9 @@ def test_nonnumeric_cost_is_an_unmeasured_wake_not_free(tmp_path, pool, cost):
     assert spend == {"cost_usd": 0, "wakes": 1, "unmeasured_wakes": 1}
     assert pool_note(pool, spend, None, NOW) == (
         "Credit pool: $200.00 of $200.00 remaining (estimated from tokens; "
-        "Anthropic's bill is authoritative). It expires 2026-10-31; unused "
-        "credit does not carry over. 1 wake(s) had no cost estimate, so the "
+        "Anthropic's bill is authoritative). It ends 2026-10-31; "
+        "credit unused by then goes to other projects. "
+        "1 wake(s) had no cost estimate, so the "
         "remaining amount is an upper bound. There is no daily ceiling."
     )
 
@@ -366,16 +367,16 @@ def test_active_note_is_exact_facts_only(pool, ceiling, suffix, now):
 def test_exhausted_pool_never_shows_negative_remaining(pool, spent):
     assert pool_note(pool, {"cost_usd": spent}, 25, NOW) == (
         "Credit pool: $0.00 of $200.00 remaining (estimated from tokens; "
-        "Anthropic's bill is authoritative). It expires 2026-10-31; "
-        "unused credit does not carry over. Today's ceiling: $25.00."
+        "Anthropic's bill is authoritative). It ends 2026-10-31; "
+        "credit unused by then goes to other projects. Today's ceiling: $25.00."
     )
 
 
 def test_note_rounds_remaining_and_ceiling_to_two_places(pool):
     assert pool_note(pool, {"cost_usd": 12.3456}, 1.234, NOW) == (
         "Credit pool: $187.65 of $200.00 remaining (estimated from tokens; "
-        "Anthropic's bill is authoritative). It expires 2026-10-31; "
-        "unused credit does not carry over. Today's ceiling: $1.23."
+        "Anthropic's bill is authoritative). It ends 2026-10-31; "
+        "credit unused by then goes to other projects. Today's ceiling: $1.23."
     )
 
 
@@ -386,6 +387,12 @@ def test_note_rounds_remaining_and_ceiling_to_two_places(pool):
 ])
 def test_expired_note_at_and_after_end_has_no_available_balance(pool, now, ceiling, suffix):
     assert pool_note(pool, {"cost_usd": 12.5, "unmeasured_wakes": 3}, ceiling, now) == EXPIRED + suffix
+
+
+def test_active_and_ended_notes_do_not_say_carry_over(pool):
+    spend = {"cost_usd": 12.5, "unmeasured_wakes": 0}
+    assert "carry over" not in pool_note(pool, spend, 25, NOW)
+    assert "carry over" not in pool_note(pool, spend, 25, END)
 
 
 # Wiring: behaviours 14-18. Real stores, event runner, envelope and session.
@@ -440,8 +447,8 @@ def test_pool_only_partial_recomputes_spend_at_every_wake_in_one_batch(tmp_path,
     assert backend.envelopes[0]["operational_notes"] == [ACTIVE + " Today's ceiling: $25.00."]
     assert backend.envelopes[1]["operational_notes"] == [
         "Credit pool: $187.25 of $200.00 remaining (estimated from tokens; "
-        "Anthropic's bill is authoritative). It expires 2026-10-31; unused "
-        "credit does not carry over. Today's ceiling: $25.00."
+        "Anthropic's bill is authoritative). It ends 2026-10-31; "
+        "credit unused by then goes to other projects. Today's ceiling: $25.00."
     ]
 
 
@@ -475,8 +482,8 @@ def test_plaza_notes_reach_envelope_before_optional_pool(tmp_path, pool, include
     if include_pool:
         assert notes[1:] == [
             "Credit pool: $200.00 of $200.00 remaining (estimated from tokens; "
-            "Anthropic's bill is authoritative). It expires 2026-10-31; unused "
-            "credit does not carry over. There is no daily ceiling."
+            "Anthropic's bill is authoritative). It ends 2026-10-31; "
+            "credit unused by then goes to other projects. There is no daily ceiling."
         ]
     else:
         assert len(notes) == 1
@@ -561,8 +568,8 @@ def test_main_wires_actual_daily_ceiling_into_the_wake(tmp_path, launch_offline,
     assert result["loop"]._run_pending(session, store, limit=1)["ran"] == 1
     assert backend.envelopes[0]["operational_notes"] == [
         "Credit pool: $200.00 of $200.00 remaining (estimated from tokens; "
-        "Anthropic's bill is authoritative). It expires 2099-12-31; unused "
-        "credit does not carry over." + suffix
+        "Anthropic's bill is authoritative). It ends 2099-12-31; "
+        "credit unused by then goes to other projects." + suffix
     ]
 
 
