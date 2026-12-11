@@ -35,9 +35,13 @@ WARN_FRACTION = 0.25
 # Keys whose provider doesn't report expiry: the date is recorded here by hand
 # when the key is issued. (name, expiry date UTC, days of warning)
 KNOWN_EXPIRIES = [
-    # Both issued 2026-11-17 with 30-day lives (Tony, 2026-11-17).
+    # Issued 2026-11-17 with a 30-day life (Tony, 2026-11-17).
     ("fable's Anthropic key (~/.config/hamutay/anthropic.env)", "2026-12-17", 7),
-    ("elder's Anthropic key (~/.config/hamutay/anthropic-elder.env)", "2026-12-17", 7),
+    # elder's Anthropic key (~/.config/hamutay/anthropic-elder.env, same issue and expiry) was removed from this
+    # list on 2026-12-11: no door uses it. elder runs on the doors' OpenRouter key (heartbeat.env), and the move
+    # into the Anthropic pool it was issued for hasn't happened, so its expiry stops nothing. The alerts of
+    # 12-10 and 12-11 (plaza 424, 435) said "the door using it stops waking then", which was false for elder.
+    # Add a door's key back here the day that door starts using it.
 ]
 # KEY_CHECK_DRY=1 prints the post instead of sending it; KEY_CHECK_WARN_DAYS overrides WARN_DAYS (for testing).
 DRY = os.environ.get("KEY_CHECK_DRY") == "1"
