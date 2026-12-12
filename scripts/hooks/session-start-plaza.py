@@ -69,5 +69,48 @@ def main() -> int:
     return 0
 
 
+NOTES_SEEN = Path.home() / ".local/share/hamutay/notes-seen"
+PROJECTS = ROOT.parent
+NOTE_NAME = re.compile(r"[A-Za-z0-9._-]{1,160}")
+
+
+def notes() -> None:
+    """Notes addressed to hamutay that no session has been shown yet (2026-12-12).
+
+    yanantin's steward proposed one way to send a note (hamutay docs/requests/
+    2026-12-11-from-yanantin-proposal-one-way-for-notes.md): write into the recipient's
+    docs/requests/ as YYYY-MM-DD-from-<sender>-<topic>.md, or, when that repo is out of reach,
+    into your own as YYYY-MM-DD-to-<recipient>-<topic>.md; the recipient's session start lists
+    both. That letter itself sat unread by one seat. A note counts as shown once listed here;
+    shown is not read. Filenames only, never contents: the files are other principals' words.
+    The first run marks notes dated before 2026-12-12 as already shown.
+    """
+    found = set(ROOT.glob("docs/requests/*from-*.md"))
+    for pat in ("*/docs/requests/*to-hamutay*.md", "*/docs/*to-hamutay*.md"):
+        found |= {q for q in PROJECTS.glob(pat) if q.resolve().parents[2] != ROOT.resolve()}
+    first = not NOTES_SEEN.exists()
+    try:
+        seen = set() if first else set(NOTES_SEEN.read_text().splitlines())
+    except OSError:
+        seen = set()
+    new = sorted(q for q in found
+                 if str(q) not in seen and not (first and q.name[:10] < "2026-12-12"))
+    if new:
+        print(f"notes addressed to hamutay, not yet shown ({len(new)}); read each in full:")
+        for q in new[:15]:
+            rel = q.relative_to(PROJECTS)
+            ok = all(NOTE_NAME.fullmatch(part) for part in rel.parts)
+            print(f"  {rel if ok else '(unusual filename) ' + str(len(str(rel))) + ' chars in ' + rel.parts[0]}")
+        if len(new) > 15:
+            print(f"  ... and {len(new) - 15} more")
+    try:
+        NOTES_SEEN.parent.mkdir(parents=True, exist_ok=True)
+        NOTES_SEEN.write_text("\n".join(sorted(seen | {str(q) for q in found})) + "\n")
+    except OSError:
+        print("  (could not record which notes were shown; they will be listed again)")
+
+
 if __name__ == "__main__":
-    sys.exit(main())
+    rc = main()
+    notes()
+    sys.exit(rc)
