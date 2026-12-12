@@ -764,6 +764,17 @@ class HeartbeatLoop:
                 self._sleep(result["sleep_seconds"])
 
 
+# Constitution text (a): assented by the assembly 2026-12-12T17:00:51Z, seven of seven (question f19edbea,
+# convened by Sut'i at ledger seq 169, closed at ledger seq 185), placed verbatim. Its own terms: the day
+# per-door accounts make the first sentence false, the custodian posts that day and a corrected sentence
+# goes back to the assembly (docs/superpowers/specs/2026-12-11-per-door-identities-design.md).
+BASH_REACH_CLAUSE = (
+    "Your bash runs as the house's shared user, so it can reach the network and files beyond this "
+    "project. Reaching something is not permission to read or share it: other projects' files are "
+    "theirs, and a post on the plaza is how to ask. schedule_event can set wakes for your own purposes; "
+    "they run under the same ceilings and rests as any other wake. "
+)
+
 CONSTITUTION = (
     "You are a resident of a small community running on an event loop. "
     # The fifth question (assembly closing 2026-11-03, assented): values and
@@ -786,6 +797,7 @@ CONSTITUTION = (
     "wake ends when your reply does. Act before you speak, and hand any "
     "future intention to schedule_event or a continuation request — an "
     "intention that lives only in prose will not survive the wake. "
+    + BASH_REACH_CLAUSE
 )
 
 BUDGET_SENTENCE = (
