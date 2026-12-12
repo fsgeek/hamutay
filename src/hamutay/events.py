@@ -1100,6 +1100,62 @@ class EventStore:
             ])
         return failed, retry
 
+    def append_failed_and_repend(
+        self,
+        *,
+        event: dict,
+        run_id: str,
+        exc: Exception,
+        context_results: list[dict] | None = None,
+        admission: dict | None = None,
+    ) -> tuple[dict, dict]:
+        """Fail this run and put the event straight back to pending, because
+        the workspace could not spend (plaza seq 290; spec 2026-12-12-pool-
+        move-harness-changes.md, change 2). The heartbeat rests until the
+        next UTC midnight, so the copy carries no not_before and no cap: the
+        event is not consumed, only its run. One buffer under one lock.
+        """
+        failed = {
+            "record_type": "event_status",
+            "event_id": event["event_id"],
+            "event_type": event.get("event_type", EVENT_TYPE_REFLECTION),
+            "status": "failed",
+            "run_id": run_id,
+            "failed_at": utc_now_iso(),
+            "error_type": type(exc).__name__,
+            "error": str(exc),
+            "detail": {"workspace_limit": True},
+        }
+        if context_results is not None:
+            failed["context_results"] = context_results
+        if admission is not None:
+            failed["admission"] = admission
+        repend = {
+            key: value
+            for key, value in event.items()
+            if key not in (
+                "status",
+                "run_id",
+                "started_at",
+                "recovered_by",
+                "recovered_at",
+                "recovered_from_run_id",
+            )
+        }
+        # A transient_retry marker inherited from an earlier deferral would be
+        # counted again by append_failed_with_deferral's cap on every midnight
+        # retry; this copy is not a deferral.
+        inherited = {k: v for k, v in (event.get("detail") or {}).items()
+                     if k != "transient_retry"}
+        repend.update({
+            "status": "pending",
+            # The original created_at keeps the event's place in the queue.
+            "created_at": event.get("created_at") or utc_now_iso(),
+            "detail": {**inherited, "workspace_limit_retry": True, "retry_of_run": run_id},
+        })
+        self.append_many([failed, repend])
+        return failed, repend
+
     def has_compact_retry(self, event_id: str) -> bool:
         """True once this event has already been re-pended for a compact run."""
         return self._has_compact_retry_in(self.read_records(), event_id)
@@ -1295,6 +1351,16 @@ _TRANSIENT_PATTERNS = (
     re.compile(r"anthropic-direct error (" + _TRANSIENT_CODES_RE + r")\b"),
     re.compile(r"anthropic-direct transport failed"),
 )
+
+
+def _is_workspace_limit(exc: BaseException) -> bool:
+    """True when the anthropic-direct workspace could not spend (plaza seq 290).
+
+    Imported here, not at module scope: anthropic_direct imports taste_open,
+    which imports this module.
+    """
+    from hamutay.anthropic_direct import WorkspaceLimitReached
+    return isinstance(exc, WorkspaceLimitReached)
 
 
 def is_transient_provider_failure(exc: BaseException) -> bool:
@@ -1505,6 +1571,12 @@ def _rest_episode_because(episode: dict) -> str:
         )
     if reason == "substrate_lease_unreadable":
         return f"GPU lease state unreadable; quarantine {detail.get('episode_id')}"
+    if reason == "workspace_limit_reached":
+        # Plaza seq 290: the API's own words, not a paraphrase of them.
+        return (
+            f"Anthropic workspace {detail.get('workspace_id')} reached its limit; "
+            f'the API said "{detail.get("message")}"; next try at {detail.get("resumes_at")}'
+        )
     why = []
     cost, daily_usd = detail.get("cost_usd"), detail.get("daily_usd")
     if isinstance(cost, (int, float)) and isinstance(daily_usd, (int, float)):
@@ -2912,6 +2984,19 @@ def run_next_event(
                 )
             except OSError as store_error:
                 _note_unrecorded_failure(e, store_error)
+        elif _is_workspace_limit(e):
+            # The workspace can't spend: the event goes back to pending and
+            # the heartbeat rests (plaza seq 290).
+            try:
+                store.append_failed_and_repend(
+                    event=event,
+                    run_id=run_id,
+                    exc=e,
+                    context_results=context_results,
+                    admission=admission,
+                )
+            except OSError as store_error:
+                _note_unrecorded_failure(e, store_error)
         elif is_transient_provider_failure(e):
             # The provider failed, not the wake: defer the event, don't end it.
             try:
@@ -2989,6 +3074,13 @@ def run_pending_events(
                 "error_type": type(e).__name__,
                 "error": str(e),
             }
+            if _is_workspace_limit(e):
+                # The heartbeat rests on this (plaza seq 290); every further
+                # claim in this batch would fail the same way and spend a
+                # request finding out.
+                failure["workspace_limit"] = e.as_detail()
+                results.append(failure)
+                break
             results.append(failure)
             if stop_on_failure:
                 break

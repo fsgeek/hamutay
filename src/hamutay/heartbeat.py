@@ -40,6 +40,9 @@ from hamutay.events import (
 # would close the cycle (main() imports gate, gate imports back into here).
 SUBSTRATE_REST_REASONS = ("substrate_lent", "substrate_lease_unreadable")
 
+# The anthropic-direct workspace could not spend (plaza seq 290).
+WORKSPACE_LIMIT_REASON = "workspace_limit_reached"
+
 
 def append_heartbeat_status(
     store: EventStore,
@@ -382,6 +385,41 @@ def source_note(project_root) -> str:
     return f"source: commit {sha.stdout.strip()} {'dirty' if st.stdout.strip() else 'clean'}"
 
 
+def open_launch_log(directory) -> str:
+    """build_session's way in to HeartbeatLoop.open_launch_log, through the
+    class this module defined: a caller that swaps heartbeat.HeartbeatLoop for
+    a stand-in (tests/words_validation does) still gets a launch."""
+    return _HEARTBEAT_LOOP.open_launch_log(directory)
+
+
+def _append_launch_note(payload: dict) -> None:
+    """One O_APPEND write per line, never session.jsonl (its records are
+    cycles, and resume parses them). A failure is loud and never stops the
+    door. Notes carry env var names, never values."""
+    launch_log = _HEARTBEAT_LOOP._launch_log
+    if launch_log is None:
+        return
+    directory, launch_id = launch_log
+    path = os.path.join(directory, "launches.jsonl")
+    line = json.dumps({
+        "created_at": utc_now_iso(),
+        "launch_id": launch_id,
+        "heartbeat": payload.get("heartbeat"),
+        "note": payload.get("note"),
+    }, default=str) + "\n"
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+        try:
+            os.write(fd, line.encode())
+        finally:
+            os.close(fd)
+    except OSError as e:
+        print(json.dumps({
+            "heartbeat": "launch_log",
+            "note": f"!!! launch note not written to {path}: {type(e).__name__}: {e}",
+        }), flush=True)
+
+
 class HeartbeatLoop:
     """Wall-clock life for the event loop. Crash-only: boot always recovers."""
 
@@ -403,8 +441,15 @@ class HeartbeatLoop:
         assembly_pass=run_pass,
         plaza_pass=run_plaza_pass,
         board_pass=run_board_pass,
+        credit_pool=None,
+        plaza_send=None,
     ):
         self._session = session
+        # Plaza seq 290: a workspace that can't spend is a rest. The open
+        # episode's detail, or None; recovered from the store at boot.
+        self._workspace_rest: dict | None = None
+        self._credit_pool = credit_pool
+        self._plaza_send = plaza_send
         self._guard = guard
         self._store = store
         self._ledger = ledger
@@ -427,10 +472,25 @@ class HeartbeatLoop:
         self._board_pass = board_pass
         self._board_memo = None
 
+    # Plaza seq 290: launch notes are written into the door's own home, not
+    # only to journald, which the door cannot read. (directory, launch_id),
+    # set by open_launch_log at the start of build_session; None writes nothing.
+    _launch_log: tuple[str, str] | None = None
+
+    @classmethod
+    def open_launch_log(cls, directory) -> str:
+        """Start a launch: every launch note from here on also goes to
+        <directory>/launches.jsonl under one fresh launch_id."""
+        launch_id = str(uuid4())
+        cls._launch_log = (str(directory), launch_id)
+        return launch_id
+
     @staticmethod
     def _emit(payload: dict) -> None:
         """One flushed JSON ops line per meaningful moment (journald-friendly)."""
         print(json.dumps(payload, default=str), flush=True)
+        if payload.get("heartbeat") in ("launch", "capabilities"):
+            _append_launch_note(payload)
 
     def _assembly_step(self, now) -> None:
         """Run the assembly pass first, before the guard or the budget.
@@ -568,6 +628,7 @@ class HeartbeatLoop:
         if self._guard is not None:
             self._guard.reconcile_on_boot(self._now())
         self._hydrate_last_transition()
+        self._hydrate_workspace_rest()
         orphans = recover_orphaned_running(self._store)
         lost = recover_lost_continuations(self._store)
         report = {
@@ -624,6 +685,103 @@ class HeartbeatLoop:
             "sleep_seconds": min(max(remaining, 0.0), self._poll_interval),
             "batch": None,
         }
+
+    # --- workspace limit (plaza seq 290) ------------------------------------
+
+    def _hydrate_workspace_rest(self) -> None:
+        """A restart inside a workspace-limit rest retries at once, inside the
+        same episode: the restart is the custodian's way to say "try now"
+        (after a share is released, or the door moved to another workspace).
+        A retry that fails the same way continues the episode and is not
+        posted again. The last status that is not a boot record decides."""
+        last = None
+        for r in self._store.read_records():
+            if r.get("record_type") != "heartbeat_status":
+                continue
+            if r.get("status") == "waking" and r.get("reason") == "boot":
+                continue
+            last = r
+        if (last is not None and last.get("status") == "resting"
+                and last.get("reason") == WORKSPACE_LIMIT_REASON):
+            # No resumes_at: the first step after boot is the retry.
+            self._workspace_rest = {k: v for k, v in (last.get("detail") or {}).items()
+                                    if k != "resumes_at"}
+        else:
+            self._workspace_rest = None
+
+    def _workspace_resumes_at(self) -> datetime | None:
+        return _parse_iso((self._workspace_rest or {}).get("resumes_at"))
+
+    def _rest_for_workspace_limit(self, now, limit: dict) -> dict:
+        """Rest until the next UTC midnight. A retry that fails the same way
+        continues the open episode (same key, a new record); anything else
+        begins one, and only a beginning is posted to the plaza."""
+        from hamutay.anthropic_direct import WORKSPACE_ENV
+
+        workspace_id = os.environ.get(WORKSPACE_ENV, "").strip() or "unknown"
+        episode = f"workspace_limit:{workspace_id}"
+        resumes_at = next_utc_midnight(now)
+        detail = {
+            "episode_id": episode,
+            "workspace_id": workspace_id,
+            "status": limit.get("status"),
+            "error_type": limit.get("error_type"),
+            "message": limit.get("message"),
+            "resumes_at": resumes_at.isoformat(),
+        }
+        if self._credit_pool is not None:
+            detail["period_end"] = self._credit_pool.period_end.isoformat()
+        continuation = (self._workspace_rest or {}).get("episode_id") == episode
+        if continuation:
+            detail["continuation"] = True
+            # Same (status, reason, key) as the record before the retry: the
+            # de-dup would swallow it, and the new resumes_at must be written.
+            self._last_transition = None
+        self._transition("resting", reason=WORKSPACE_LIMIT_REASON, detail=detail,
+                         now=now, episode_key=episode)
+        self._workspace_rest = detail
+        if not continuation:
+            self._post_workspace_limit(now, detail)
+        remaining = (resumes_at - _as_utc(now)).total_seconds()
+        return {"state": "resting",
+                "sleep_seconds": min(max(remaining, 0.0), self._poll_interval),
+                "batch": None}
+
+    def _post_workspace_limit(self, now, detail: dict) -> None:
+        """Once per episode, on the plaza, written by the harness on the
+        door's behalf. An error is emitted, never raised."""
+        binding = self._assembly
+        if binding is None or binding.members.plaza is None:
+            self._emit({"heartbeat": "plaza",
+                        "error": "!!! workspace limit reached; no plaza bound, so no post",
+                        "at": now.isoformat()})
+            return
+        door = binding.door
+        text = (
+            f"harness for door:{door} (automated): door {door}'s Anthropic workspace "
+            f"{detail['workspace_id']} has reached its limit. The API said: "
+            f"\"{str(detail.get('message'))[:2000]}\" (status {detail.get('status')}, "
+            f"{detail.get('error_type')}). The door is resting; its pending events wait "
+            f"and none is dropped. It will try again at {detail['resumes_at']} (the next "
+            "UTC midnight), or sooner if the door is restarted. Under the seventh question, a share can be released to it. "
+            "This post was written by the harness, not by the door or a custodian session."
+        )
+        try:
+            send = self._plaza_send
+            if send is None:
+                from hamutay.plaza.send import send
+            # `custodian` is the only non-door, non-guest actor a harness may
+            # send as (deploy/door-alert.sh does the same); the text says who.
+            result = send(binding.members, actor="custodian", via="cli", to="plaza",
+                          text=text, now=_as_utc(now),
+                          key=f"harness-workspace-limit:{door}:{detail['episode_id']}:{_as_utc(now).isoformat()}")
+        except Exception as e:
+            self._emit({"heartbeat": "plaza",
+                        "error": f"!!! workspace-limit post failed: {type(e).__name__}: {e}",
+                        "at": now.isoformat()})
+            return
+        self._emit({"heartbeat": "plaza", "posted": "workspace_limit",
+                    "seq": (result or {}).get("seq"), "at": now.isoformat()})
 
     def _running_wake(self) -> bool:
         """Is any event's latest status `running`?"""
@@ -695,9 +853,21 @@ class HeartbeatLoop:
         resting = self._rest_if_budget_exceeded(now)
         if resting is not None:
             return resting
+        # A workspace that could not spend rests until its resumes_at (plaza
+        # seq 290); the rest record is already written, so nothing is here.
+        retrying_workspace = self._workspace_rest is not None
+        if retrying_workspace:
+            resumes_at = self._workspace_resumes_at()
+            if resumes_at is not None and _as_utc(now) < resumes_at:
+                remaining = (resumes_at - _as_utc(now)).total_seconds()
+                return {"state": "resting",
+                        "sleep_seconds": min(max(remaining, 0.0), self._poll_interval),
+                        "batch": None}
         # Record 'active' BEFORE the batch: a wake that arrives and completes
         # inside one batch must still leave a transition trace in the log.
-        if self._store.next_pending(now=now) is not None:
+        # Not on a workspace retry: an 'active' record would end the rest
+        # episode before the retry knows whether it is over.
+        if not retrying_workspace and self._store.next_pending(now=now) is not None:
             self._transition("active", reason="runnable_pending", now=now)
         batch = self._run_pending(
             self._session,
@@ -716,7 +886,13 @@ class HeartbeatLoop:
         # the batch.  Use the batch result as the authoritative second signal
         # so that such a wake cannot disappear between two identical quiet
         # transitions.
-        if batch.get("ran", 0):
+        limit = next((r["workspace_limit"] for r in batch.get("results", []) or []
+                      if isinstance(r, dict) and r.get("workspace_limit")), None)
+        if limit is None:
+            # The retry got through (or found nothing to run): the rest is over,
+            # and the status written below ends its episode.
+            self._workspace_rest = None
+        if batch.get("ran", 0) and limit is None:
             self._transition("active", reason="runnable_pending", now=now)
         # The stop _guard_step deferred because a wake was in flight. That wake
         # has now had its turn, so the substrate can go: the lease is live and
@@ -735,6 +911,8 @@ class HeartbeatLoop:
                         "response_text": result.get("response_text"),
                     }
                 )
+        if limit is not None:
+            return {**self._rest_for_workspace_limit(now, limit), "batch": batch}
         summary = self._summarize(self._store.read_records(), now=now)
         if summary.get("pending_runnable_count", 0):
             self._transition("active", reason="runnable_pending", now=now)
@@ -762,6 +940,10 @@ class HeartbeatLoop:
             result = self.step()
             if result["sleep_seconds"] > 0:
                 self._sleep(result["sleep_seconds"])
+
+
+# The class the launch-log helpers above hold their state on, bound once.
+_HEARTBEAT_LOOP = HeartbeatLoop
 
 
 # Constitution text (a): assented by the assembly 2026-12-12T17:00:51Z, seven of seven (question f19edbea,
@@ -900,6 +1082,17 @@ def resolve_heartbeat_launch(args) -> tuple[dict, list[str]]:
         inherited,
         defaults=HEARTBEAT_LAUNCH_DEFAULTS,
     )
+    # Plaza seq 290: a door moved to another Anthropic workspace is a change
+    # to a running subject's substrate, as loud as SUBSTRATE CHANGE. Only a
+    # recorded anthropic launch block is compared; an absent id differs.
+    if (launch["provider"] == "anthropic" and inherited is not None
+            and not inherited.get("inferred") and inherited.get("provider") == "anthropic"):
+        from hamutay.anthropic_direct import WORKSPACE_ENV
+
+        old = inherited.get("anthropic_workspace_id")
+        new = os.environ.get(WORKSPACE_ENV, "").strip() or None
+        if old != new:
+            notes.append(f"WORKSPACE CHANGE: {old or 'none recorded'} -> {new or 'none set'}")
     return launch, notes
 
 
@@ -1501,6 +1694,9 @@ def build_session(args):
     # constitution sentence and whether this door runs behind a lease gate.
     store = EventStore(event_log_path)
 
+    # The log's directory is the door's home (plaza seq 290): every launch
+    # note from here on is also appended to its launches.jsonl.
+    open_launch_log(Path(args.log_path).parent)
     HeartbeatLoop._emit({"heartbeat": "launch", "note": source_note(args.project_root)})
 
     launch, launch_notes = resolve_heartbeat_launch(args)
@@ -1508,7 +1704,7 @@ def build_session(args):
     args.base_url = launch["base_url"]
     wake_mode = launch["wake_mode"]
     for note in launch_notes:
-        loud = note.startswith(("SUBSTRATE CHANGE", "WAKE SHAPE CHANGE"))
+        loud = note.startswith(("SUBSTRATE CHANGE", "WAKE SHAPE CHANGE", "WORKSPACE CHANGE"))
         HeartbeatLoop._emit({"heartbeat": "launch", "note": ("!!! " if loud else "") + note})
     budget, budget_note = resolve_budget(args)
     HeartbeatLoop._emit({
@@ -1538,12 +1734,14 @@ def build_session(args):
         )
         from hamutay.anthropic_direct import KEY_ENV, WORKSPACE_ENV
         missing = [n for n in (KEY_ENV, WORKSPACE_ENV) if not os.environ.get(n, "").strip()]
+        # The workspace id is named; the key never is, only its variable's name.
+        workspace_id = os.environ.get(WORKSPACE_ENV, "").strip() or None
         HeartbeatLoop._emit({
             "heartbeat": "launch",
             "note": (
                 f"!!! anthropic-direct: {' and '.join(missing)} not set; every wake will fail"
                 if missing else
-                f"anthropic-direct: key {KEY_ENV} with its workspace; "
+                f"anthropic-direct: key {KEY_ENV}, workspace {workspace_id}; "
                 "cost per turn estimated from tokens (metered)"
             ),
         })
@@ -1646,6 +1844,9 @@ def build_session(args):
         "context_limit_source": context_limit_source,
         "context_policy": context_policy.as_dict(),
     }
+    if args.provider == "anthropic":
+        # Which workspace paid for these wakes (plaza seq 290); never the key.
+        launch_config["anthropic_workspace_id"] = workspace_id
     bridge, persistence_note = resolve_persistence(args)
     HeartbeatLoop._emit({"heartbeat": "launch", "note": persistence_note})
     session = OpenTasteSession(
@@ -1722,6 +1923,7 @@ def main() -> None:
     budget = session._heartbeat_budget
     assembly_binding = session._assembly
     pool_notes = None
+    pool = None
     if getattr(args, "credit_pool", None):
         from hamutay.credit_pool import PoolSpend, load_credit_pool, pool_note_producer
         pool = load_credit_pool(args.credit_pool)
@@ -1774,6 +1976,7 @@ def main() -> None:
         guard=guard,
         assembly=assembly_binding,
         summarize=_summarize_for(assembly_binding),
+        credit_pool=pool,
         run_pending=_run_pending_for(
             assembly_binding, store,
             lambda s: HeartbeatLoop._emit({"heartbeat": "plaza", "error": s}),

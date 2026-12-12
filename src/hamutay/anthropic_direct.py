@@ -81,6 +81,51 @@ _FINISH = {
 }
 
 
+class WorkspaceLimitReached(RuntimeError):
+    """The workspace (or its organization) can't spend: a rest, not a failure.
+
+    Promised at plaza seq 290, before four doors moved into their own
+    workspaces: a door whose workspace reaches its limit rests until the next
+    UTC midnight instead of failing its events. Its text deliberately matches
+    none of the transient prefixes in events.py: the heartbeat, not the
+    backoff, owns the retry. The API's own message is kept whole (spec
+    2026-12-12-pool-move-harness-changes.md, change 2).
+    """
+
+    def __init__(self, status_code: int, error_type: str, message: str):
+        self.status_code = status_code
+        self.error_type = error_type
+        self.message = message
+        super().__init__(
+            f"anthropic-direct workspace limit {status_code} ({error_type}): {message}"
+        )
+
+    def as_detail(self) -> dict:
+        return {"status": self.status_code, "error_type": self.error_type,
+                "message": self.message}
+
+
+# The text of a spend-limit refusal is undocumented, so the match is
+# conservative: one of these statuses AND one of these phrases. Anything else
+# is an ordinary error, handled as before.
+WORKSPACE_LIMIT_STATUSES = (400, 402, 403)
+WORKSPACE_LIMIT_PHRASES = ("usage limit", "spend limit", "credit balance")
+
+
+def workspace_limit_from(e: anthropic.APIStatusError) -> WorkspaceLimitReached | None:
+    """A WorkspaceLimitReached for `e` when it means the workspace can't spend."""
+    if e.status_code not in WORKSPACE_LIMIT_STATUSES:
+        return None
+    body = e.body if isinstance(e.body, dict) else {}
+    err = body.get("error") if isinstance(body.get("error"), dict) else {}
+    api_message = err.get("message") if isinstance(err.get("message"), str) else None
+    haystack = f"{e.message} {api_message or ''}".lower()
+    if not any(phrase in haystack for phrase in WORKSPACE_LIMIT_PHRASES):
+        return None
+    error_type = err.get("type") if isinstance(err.get("type"), str) else type(e).__name__
+    return WorkspaceLimitReached(e.status_code, error_type, api_message or str(e.message))
+
+
 def anthropic_client_from_env(timeout: float = 600.0) -> anthropic.Anthropic:
     """The one way this house builds an Anthropic client: named key, named
     workspace, nothing read from ANTHROPIC_API_KEY. Missing either is fatal."""
@@ -318,6 +363,9 @@ class AnthropicDirectBackend(OpenAITasteBackend):
             with self._client.messages.stream(**request) as stream:
                 response = stream.get_final_message()
         except anthropic.APIStatusError as e:
+            limit = workspace_limit_from(e)
+            if limit is not None:
+                raise limit from e
             # RuntimeError so the loops' recovery (context-limit truncation)
             # and their refusal to treat errors as replies both apply.
             raise RuntimeError(f"anthropic-direct error {e.status_code}: {e.message}") from e
