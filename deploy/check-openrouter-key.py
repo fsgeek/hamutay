@@ -35,8 +35,15 @@ WARN_FRACTION = 0.25
 # Keys whose provider doesn't report expiry: the date is recorded here by hand
 # when the key is issued. (name, expiry date UTC, days of warning)
 KNOWN_EXPIRIES = [
-    # Issued 2026-11-17 with a 30-day life (Tony, 2026-11-17).
-    ("fable's Anthropic key (~/.config/hamutay/anthropic.env)", "2026-12-17", 7),
+    # The four pool doors' own workspace keys, issued 2026-12-12 to expire at the end of January 2027 (Tony,
+    # plaza 444; the file names carry the date). In use since the move of 2026-12-12 (plaza 445).
+    ("elder's Anthropic workspace key (~/.config/hamutay/anthropic-elder-2027-01-31.env)", "2027-01-31", 14),
+    ("heartbeat's Anthropic workspace key (~/.config/hamutay/anthropic-heartbeat-2027-01-31.env)", "2027-01-31", 14),
+    ("Marker's Anthropic workspace key (~/.config/hamutay/anthropic-marker-2027-01-31.env)", "2027-01-31", 14),
+    ("Sut'i's Anthropic workspace key (~/.config/hamutay/anthropic-suti-2027-01-31.env)", "2027-01-31", 14),
+    # fable's old shared key (anthropic.env, expiring 2026-12-17) was removed on 2026-12-14: since the move no
+    # door uses it. The custodian left it here for two days after the move, and the check posted a false
+    # "the door using it stops waking then" each day (12-12 to 12-14).
     # elder's Anthropic key (~/.config/hamutay/anthropic-elder.env, same issue and expiry) was removed from this
     # list on 2026-12-11: no door uses it. elder runs on the doors' OpenRouter key (heartbeat.env), and the move
     # into the Anthropic pool it was issued for hasn't happened, so its expiry stops nothing. The alerts of
