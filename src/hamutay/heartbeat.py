@@ -1471,7 +1471,8 @@ def build_parser():
         "openai with --base-url, else inherited from the log's last "
         "observation of this substrate, else the provider's own default (no "
         "ceiling managed by the loop). Given explicitly, it is never "
-        "overwritten by discovery.",
+        "overwritten by discovery. For --provider anthropic only an explicit "
+        "value applies (nothing is discovered or inherited there).",
     )
     parser.add_argument("--api-key", default=None)
     parser.add_argument("--project-root", default=".")
@@ -1726,6 +1727,28 @@ def build_session(args):
         # HAMUTAY_ANTHROPIC_API_KEY, never ANTHROPIC_API_KEY.
         from hamutay.anthropic_direct import AnthropicDirectBackend
         context_policy = ContextPolicy.none()
+        # Only an explicit --context-limit is honoured here (plaza seq 362;
+        # docs/requests/2026-11-26-to-hamutay-replay-budget.md): levadura's
+        # replay gives every cell the same budget. Nothing is discovered or
+        # inherited on this path: no door passes a limit here, and a ceiling
+        # remembered in a log must not start bounding a resident who never
+        # asked for one. Without the flag, the policy is exactly as before.
+        if getattr(args, "context_limit", None) is not None:
+            context_limit, context_limit_source = resolve_context_limit(args)
+            # Anthropic has no /tokenize, and the window path takes no
+            # pluggable counter, so this is the ceiling-only policy an
+            # explicit limit gets on any door without a tokenizer: the loop
+            # bounds from provider-reported usage, not from a count.
+            context_policy = ContextPolicy.for_limit(context_limit, context_limit_source)
+            HeartbeatLoop._emit({
+                "heartbeat": "launch",
+                "note": (
+                    f"context ceiling: {context_limit} tokens ({context_limit_source}); "
+                    "anthropic-direct has no tokenizer endpoint, so the loop "
+                    "estimates from reported usage rather than counting"
+                ),
+            })
+            HeartbeatLoop._emit({"heartbeat": "launch", "note": window_clause(context_policy)})
         backend = AnthropicDirectBackend(
             max_tokens=args.max_tokens,
             timeout=600,

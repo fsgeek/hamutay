@@ -506,6 +506,13 @@ class ExchangeResult:
     cost_usd: float | None = None
     cost_turns_unreported: int = 0
     generation_ids: list[str] = field(default_factory=list)
+    # The largest single request's prompt tokens in this wake (plaza seq 362;
+    # docs/requests/2026-11-26-to-hamutay-replay-budget.md): a context budget
+    # bounds one request, which the summed usage cannot show. Prompt tokens
+    # include cache reads and writes. None when no turn reported usage;
+    # turns that reported none are counted beside it, never read as zero.
+    peak_prompt_tokens: int | None = None
+    peak_prompt_tokens_turns_unreported: int = 0
     tool_activity: list[dict] | None = None
     # Premature think_and_respond drafts held when the model bundled the
     # terminal tool with peripheral tool calls (case A in the exchange loop).
@@ -566,6 +573,62 @@ def _cost_usage_fields_from_responses(responses: list[dict]) -> dict:
     return _cost_usage_fields(
         SimpleNamespace(**OpenAITasteBackend._cost_kwargs(list(responses or [])))
     )
+
+
+def _peak_prompt_kwargs(prompt_tokens: list[int | None]) -> dict:
+    """ExchangeResult peak fields from each request's prompt tokens (None: unreported)."""
+    reported = [p for p in prompt_tokens if p is not None]
+    return {
+        "peak_prompt_tokens": max(reported) if reported else None,
+        "peak_prompt_tokens_turns_unreported": len(prompt_tokens) - len(reported),
+    }
+
+
+def _anthropic_prompt_tokens(usage) -> int | None:
+    """One Messages API response's prompt: uncached input + cache reads + cache writes."""
+    if usage is None:
+        return None
+    return (
+        (getattr(usage, "input_tokens", 0) or 0)
+        + (getattr(usage, "cache_read_input_tokens", 0) or 0)
+        + (getattr(usage, "cache_creation_input_tokens", 0) or 0)
+    )
+
+
+def _openai_prompt_tokens(data) -> int | None:
+    """One OpenAI-format response's `usage.prompt_tokens`, or None if unreported.
+
+    Anthropic-direct's translation always writes prompt_tokens (input + cache
+    read + cache write), even when the SDK returned no usage at all; its empty
+    `anthropic_usage` is what says the turn went unreported."""
+    usage = data.get("usage") if isinstance(data, dict) else None
+    if not isinstance(usage, dict) or "prompt_tokens" not in usage:
+        return None
+    if "anthropic_usage" in usage and not usage["anthropic_usage"]:
+        return None
+    try:
+        return int(usage["prompt_tokens"] or 0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _peak_usage_fields(result) -> dict:
+    """The record's peak fields, written beside the summed usage for every
+    provider; the unreported count appears only when nonzero."""
+    fields = {"peak_prompt_tokens": getattr(result, "peak_prompt_tokens", None)}
+    unreported = getattr(result, "peak_prompt_tokens_turns_unreported", 0) or 0
+    if unreported:
+        fields["peak_prompt_tokens_turns_unreported"] = unreported
+    return fields
+
+
+def _peak_usage_fields_from_responses(responses: list[dict]) -> dict:
+    """The same peak fields, for a wake that died before an ExchangeResult."""
+    from types import SimpleNamespace
+
+    return _peak_usage_fields(SimpleNamespace(**_peak_prompt_kwargs(
+        [_openai_prompt_tokens(d) for d in responses or []]
+    )))
 
 @dataclass
 class _ToolBlocks:
@@ -985,6 +1048,7 @@ class AnthropicTasteBackend:
             output_tokens=getattr(usage, "output_tokens", 0),
             cache_read_tokens=getattr(usage, "cache_read_input_tokens", 0) or 0,
             cache_creation_tokens=getattr(usage, "cache_creation_input_tokens", 0) or 0,
+            **_peak_prompt_kwargs([_anthropic_prompt_tokens(usage)]),
         )
 
     def call_terminal_surface(
@@ -1051,6 +1115,7 @@ class AnthropicTasteBackend:
                         "cache_creation_input_tokens",
                         0,
                     ) or 0,
+                    **_peak_prompt_kwargs([_anthropic_prompt_tokens(usage)]),
                 )
 
         raise RuntimeError(
@@ -1091,6 +1156,8 @@ class AnthropicTasteBackend:
         # peripheral results were seen) but recorded here so the loss is
         # declared rather than silent. May fire on more than one turn.
         held_drafts: list[dict] = []
+        # Each turn's prompt tokens, for the wake's peak (plaza seq 362).
+        turn_prompt_tokens: list[int | None] = []
         max_turns = 20
         # Estimated input tokens for the *next* turn. Initialized to 0;
         # after each turn we set it to the API's reported input_tokens
@@ -1178,6 +1245,7 @@ class AnthropicTasteBackend:
             total_output += getattr(usage, "output_tokens", 0) or 0
             cache_read += getattr(usage, "cache_read_input_tokens", 0) or 0
             cache_create += getattr(usage, "cache_creation_input_tokens", 0) or 0
+            turn_prompt_tokens.append(_anthropic_prompt_tokens(usage))
 
             split = _split_tool_use_blocks(response.content)
 
@@ -1243,6 +1311,7 @@ class AnthropicTasteBackend:
                     output_tokens=total_output,
                     cache_read_tokens=cache_read,
                     cache_creation_tokens=cache_create,
+                    **_peak_prompt_kwargs(turn_prompt_tokens),
                     tool_activity=(
                         tool_executor.activity_log if tool_executor else None
                     ),
@@ -1795,6 +1864,7 @@ class OpenAITasteBackend:
                     cache_read_tokens=acct.cache_read,
                     cache_creation_tokens=acct.cache_write,
                     **self._cost_kwargs(acct.responses),
+                    **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
                 )
 
         # If there were tool calls but not our target function, fail explicitly.
@@ -1819,6 +1889,7 @@ class OpenAITasteBackend:
                     cache_read_tokens=acct.cache_read,
                     cache_creation_tokens=acct.cache_write,
                     **self._cost_kwargs(acct.responses),
+                    **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
                 )
 
         raise RuntimeError("OpenAI backend: no think_and_respond output in response")
@@ -1903,6 +1974,7 @@ class OpenAITasteBackend:
                 cache_read_tokens=acct.cache_read,
                 cache_creation_tokens=acct.cache_write,
                 **self._cost_kwargs(acct.responses),
+                **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
             )
         if tool_calls:
             names = [tc.get("function", {}).get("name", "") for tc in tool_calls]
@@ -1932,6 +2004,7 @@ class OpenAITasteBackend:
                     cache_read_tokens=acct.cache_read,
                     cache_creation_tokens=acct.cache_write,
                     **self._cost_kwargs(acct.responses),
+                    **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
                 )
 
         raise RuntimeError(
@@ -2093,6 +2166,7 @@ class OpenAITasteBackend:
                     cache_read_tokens=acct.cache_read,
                     cache_creation_tokens=acct.cache_write,
                     **self._cost_kwargs(acct.responses),
+                    **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
                 )
 
             if tool_executor is None:
@@ -2480,6 +2554,7 @@ class OpenAITasteBackend:
                         "all_tools_withdrawn": payload.get("tool_choice") == "none",
                     },
                     **self._cost_kwargs(acct.responses),
+                    **_peak_prompt_kwargs([_openai_prompt_tokens(d) for d in acct.responses]),
                 )
 
             if tool_executor is None:
@@ -3732,6 +3807,7 @@ class OpenTasteSession:
                         "cache_creation_input_tokens": a.cache_write,
                         "stop_reason": "max_tokens",
                         **_cost_usage_fields_from_responses(a.responses),
+                        **_peak_usage_fields_from_responses(a.responses),
                     }
                     interim = list(a.interim_text) or None
                     failure_classification["truncated_reply"] = {
@@ -3834,6 +3910,7 @@ class OpenTasteSession:
                     "cache_creation_input_tokens": result.cache_creation_tokens,
                     "stop_reason": result.stop_reason,
                     **_cost_usage_fields(result),
+                    **_peak_usage_fields(result),
                 },
                 scheduled_events=[],
                 failure_classification=failure_classification,
@@ -3915,6 +3992,9 @@ class OpenTasteSession:
             "cache_creation_input_tokens": result.cache_creation_tokens,
             "stop_reason": result.stop_reason,
             **_cost_usage_fields(result),
+            # The resident's own requests only; a state repair's peak is in
+            # its own usage block, as its cache tokens are.
+            **_peak_usage_fields(result),
         }
         if repair_usage["input_tokens"] or repair_usage["output_tokens"]:
             usage["repair_input_tokens"] = repair_usage["input_tokens"]
@@ -4220,6 +4300,7 @@ class OpenTasteSession:
                     "cache_creation_input_tokens": repair_result.cache_creation_tokens,
                     "stop_reason": repair_result.stop_reason,
                     **_cost_usage_fields(repair_result),
+                    **_peak_usage_fields(repair_result),
                 },
                 "validation": repair_validation,
             }
